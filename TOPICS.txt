@@ -1,0 +1,8 @@
+amusement-park
+casual
+management
+simulation
+tycoon
+browser-game
+html5-canvas
+javascript
