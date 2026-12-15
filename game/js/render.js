@@ -1,303 +1,277 @@
 'use strict';
-// Balloon Park Manager — canvas renderer.
-// Carnival park: sky, bunting, detailed rides, guests with patience, HUD.
+/* Balloon Park Manager renderer: a sunny theme park seen from above at an
+   angle. Each ride has its own animated model (a striped carousel, an
+   upright Ferris wheel, a looping coaster track and spinning tea cups)
+   drawn over its click circle. Guests are little people with shadows,
+   patience bubbles and confetti. A wooden sign board shows the day clock,
+   revenue progress, guest mood and balloons left. Reads the state and
+   draws it; it never changes the rules.
+
+   The stage stays 640 x 400 at a fixed shape, because game.js turns
+   mouse positions into park positions with that size. */
 const RENDER = (() => {
   const D = DATA, W = D.WORLD.w, H = D.WORLD.h;
-  const FX = (typeof window !== 'undefined' ? window.FX : require('./fx.js'));
-  let ctx, scroll = 0, T = 0;
+  const TAU = Math.PI * 2;
+  const INK = '#2b1d14';
+  const FONT = "'Trebuchet MS',Verdana,sans-serif";
+  const rnd = n => FX.rnd(n);
+  const calmQuery = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : { matches: false };
+  const look = { last: 0 };
+  let ctx;
+
   function init(cv) { ctx = cv.getContext('2d'); }
 
-  function shade(hex, f) {
-    const n = parseInt(hex.slice(1), 16);
-    const r = Math.max(0, Math.min(255, ((n >> 16) & 255) * (1 + f)));
-    const g = Math.max(0, Math.min(255, ((n >> 8) & 255) * (1 + f)));
-    const b = Math.max(0, Math.min(255, (n & 255) * (1 + f)));
-    return 'rgb(' + (r | 0) + ',' + (g | 0) + ',' + (b | 0) + ')';
+  /** Sizes the canvas to its CSS box (kept at the stage's shape) and maps the 640 x 400 stage onto it. */
+  function begin() {
+    const c = ctx.canvas, ratio = Math.min(2, window.devicePixelRatio || 1), r = c.getBoundingClientRect();
+    const pw = Math.max(1, Math.round((r.width || W) * ratio)), ph = Math.max(1, Math.round((r.height || H) * ratio));
+    if (c.width !== pw || c.height !== ph) { c.width = pw; c.height = ph; }
+    const v = FX.view, now = performance.now() / 1000;
+    v.dt = Math.min(0.05, look.last ? now - look.last : 0); look.last = now;
+    v.t += v.dt; v.calm = calmQuery.matches;
+    v.k = Math.min(pw / W, ph / H); v.x = 0; v.y = 0; v.w = W; v.h = H;
+    ctx.setTransform(v.k, 0, 0, v.k, 0, 0);
+    ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over'; ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    return v;
   }
 
-  // ---------- scenery ----------
-  function scenery(dt) {
-    T += dt;
-    scroll += dt * 30;
-    // sky
-    const g = ctx.createLinearGradient(0, 0, 0, H);
-    g.addColorStop(0, '#7ec8f0'); g.addColorStop(0.7, '#b8e0f5'); g.addColorStop(1, '#d8ecd8');
-    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
-    // sun
-    FX.glow(ctx, W - 70, 52, 60, '#fff3b0', 0.6);
-    ctx.fillStyle = '#fff6c8'; ctx.beginPath(); ctx.arc(W - 70, 52, 22, 0, 7); ctx.fill();
-    // clouds drifting
-    ctx.fillStyle = 'rgba(255,255,255,0.85)';
-    for (let i = 0; i < 5; i++) {
-      const cx = ((i * 170 + T * (8 + i * 3)) % (W + 160)) - 80;
-      const cy = 30 + (i * 37) % 70;
-      ctx.beginPath();
-      ctx.ellipse(cx, cy, 26, 12, 0, 0, 7);
-      ctx.ellipse(cx + 18, cy - 6, 20, 11, 0, 0, 7);
-      ctx.ellipse(cx - 20, cy - 4, 16, 9, 0, 0, 7);
-      ctx.fill();
+  /** One cached canvas per key; rebuilt, and the old one dropped, when the scale changes. */
+  const layers = {};
+  function layer(key, w, h, paint) {
+    const scale = FX.view.k, hit = layers[key];
+    if (hit && hit.k === scale) return hit.canvas;
+    const c = document.createElement('canvas');
+    c.width = Math.ceil(w * scale); c.height = Math.ceil(h * scale);
+    const g = c.getContext('2d'); g.scale(scale, scale); g.lineJoin = 'round'; g.lineCap = 'round';
+    paint(g, w, h);
+    layers[key] = { k: scale, canvas: c };
+    return c;
+  }
+
+  // ---------- park grounds (painted once) ----------
+  function tree(g, x, y, s) {
+    FX.shadow(g, x + 4, y + 6, 14 * s, 5 * s, 0.25);
+    g.fillStyle = '#6d4c41'; g.fillRect(x - 2 * s, y - 6 * s, 4 * s, 10 * s);
+    for (const [dx, dy, r, c] of [[0, -14, 12, '#2e7d32'], [-7, -10, 9, '#388e3c'], [7, -10, 9, '#388e3c'], [-2, -17, 7, '#43a047']]) {
+      FX.disc(g, x + dx * s, y + dy * s, r * s); g.fillStyle = c; g.fill();
     }
-    // distant tree line
-    ctx.fillStyle = '#5a8a48';
-    for (let i = 0; i < 16; i++) {
-      const x = i * 46 - (scroll * 0.15 % 46);
-      ctx.beginPath(); ctx.arc(x, H - 118 + (i % 3) * 8, 22 + (i % 4) * 6, 0, 7); ctx.fill();
+  }
+  function paintPark(g) {
+    g.fillStyle = FX.fade(g, 0, 0, 0, H, ['#8bc34a', '#7cb342', '#689f38']); g.fillRect(0, 0, W, H);
+    for (let i = 0; i < 260; i++) { g.fillStyle = i % 3 ? 'rgba(255,255,255,.06)' : 'rgba(0,60,0,.08)'; FX.disc(g, rnd(i) * W, rnd(i * 7) * H, 2 + rnd(i * 3) * 6, 1 + rnd(i * 5) * 2); g.fill(); }
+    for (let i = 0; i < 30; i++) { const c = ['#fff59d', '#f8bbd0', '#ffffff', '#b39ddb'][i % 4]; g.fillStyle = c; FX.disc(g, rnd(i * 11) * W, 50 + rnd(i * 13) * (H - 70), 1.6); g.fill(); }
+    // paths, kept to the old routes: border, then fill, then paving dots
+    const paths = g2 => {
+      g2.beginPath(); g2.moveTo(60, H - 20); g2.quadraticCurveTo(200, 300, 320, 210);
+      g2.moveTo(320, 210); g2.quadraticCurveTo(450, 160, 560, 90);
+      g2.moveTo(320, 210); g2.lineTo(160, 290);
+    };
+    g.lineCap = 'round';
+    g.strokeStyle = '#a1887f'; g.lineWidth = 28; paths(g); g.stroke();
+    g.strokeStyle = '#efe3d0'; g.lineWidth = 22; paths(g); g.stroke();
+    g.strokeStyle = 'rgba(160,130,100,.35)'; g.lineWidth = 2; g.setLineDash([2, 9]); paths(g); g.stroke(); g.setLineDash([]);
+    // pond, trees, benches, stalls
+    FX.disc(g, 560, 300, 58, 30); g.fillStyle = '#4fc3f7'; g.fill(); g.strokeStyle = '#8d6e63'; g.lineWidth = 3; g.stroke();
+    FX.disc(g, 548, 292, 24, 8); g.fillStyle = 'rgba(255,255,255,.35)'; g.fill();
+    for (const [x, y] of [[528, 312], [588, 296]]) { g.fillStyle = '#fff'; FX.disc(g, x, y, 5, 3); g.fill(); g.fillStyle = '#ffb300'; g.fillRect(x + 4, y - 1, 3, 2); }
+    for (const [x, y, s] of [[18, 70, 1], [30, 180, 1.1], [610, 170, 1], [400, 340, 0.9], [250, 60, 0.9], [620, 380, 1.1], [270, 370, 1], [380, 52, 0.8]]) tree(g, x, y, s);
+    for (const [x, y, c] of [[420, 270, '#ef5350'], [230, 200, '#42a5f5']]) {             // snack stalls
+      FX.shadow(g, x, y + 12, 18, 5, 0.25);
+      g.fillStyle = '#fff8e1'; g.fillRect(x - 14, y - 6, 28, 18);
+      for (let i = 0; i < 4; i++) { g.fillStyle = i % 2 ? '#fff' : c; FX.poly(g, [x - 16 + i * 8, y - 6, x - 8 + i * 8, y - 6, x - 8 + i * 8, y - 14, x - 16 + i * 8, y - 14]); g.fill(); }
     }
-    // grass
-    const gg = ctx.createLinearGradient(0, H - 130, 0, H);
-    gg.addColorStop(0, '#8bc34a'); gg.addColorStop(1, '#558b2f');
-    ctx.fillStyle = gg; ctx.fillRect(0, H - 130, W, 130);
-    // grass texture tufts
-    ctx.strokeStyle = 'rgba(30,80,20,0.4)'; ctx.lineWidth = 1.5;
-    for (let i = 0; i < 40; i++) {
-      const x = (i * 61 + scroll * 0.5) % W, y = H - 100 + ((i * 83) % 90);
-      ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x - 3, y - 6); ctx.moveTo(x + 3, y); ctx.lineTo(x + 5, y - 5); ctx.stroke();
-    }
-    // flower dots
-    for (let i = 0; i < 26; i++) {
-      ctx.fillStyle = ['#ec407a', '#ffd54f', '#fff'][i % 3];
-      ctx.beginPath(); ctx.arc((i * 97 + scroll * 0.3) % W, H - 60 + ((i * 53) % 50), 2.5, 0, 7); ctx.fill();
-    }
-    // paths
-    ctx.strokeStyle = '#e8d8b8'; ctx.lineWidth = 26; ctx.lineCap = 'round';
-    ctx.beginPath(); ctx.moveTo(60, H - 10); ctx.quadraticCurveTo(200, H - 160, 320, H - 190); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(320, H - 190); ctx.quadraticCurveTo(450, H - 240, 560, H - 310); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(320, H - 190); ctx.lineTo(160, H - 110); ctx.stroke();
-    // path edge stones
-    ctx.fillStyle = 'rgba(120,100,70,0.5)';
-    for (let i = 0; i < 10; i++) {
-      ctx.beginPath(); ctx.arc(90 + i * 24, H - 20 - i * 16, 3, 0, 7); ctx.fill();
-    }
-    // bunting across the park
-    ctx.strokeStyle = '#5d4037'; ctx.lineWidth = 1.5;
-    ctx.beginPath(); ctx.moveTo(30, 40); ctx.quadraticCurveTo(W / 2, 95, W - 30, 40); ctx.stroke();
-    const flagCols = ['#ec407a', '#42a5f5', '#ffd54f', '#66bb6a', '#ab47bc'];
-    for (let i = 0; i < 14; i++) {
-      const t = i / 13, x = 30 + t * (W - 60), y = 40 + Math.sin(t * Math.PI) * 52 * 0.85 + Math.sin(T * 2 + i) * 1.5;
-      ctx.fillStyle = flagCols[i % 5];
-      ctx.beginPath(); ctx.moveTo(x - 7, y); ctx.lineTo(x + 7, y); ctx.lineTo(x, y + 13); ctx.closePath(); ctx.fill();
-    }
-    // entrance gate
-    ctx.fillStyle = '#8d6e63';
-    ctx.fillRect(24, H - 105, 16, 75); ctx.fillRect(66, H - 105, 16, 75);
-    ctx.fillStyle = '#ec407a'; ctx.fillRect(20, H - 110, 70, 12);
-    ctx.strokeStyle = '#ffd54f'; ctx.lineWidth = 2; ctx.strokeRect(20, H - 110, 70, 12);
-    // balloons tied to gate
-    for (let i = 0; i < 3; i++) {
-      const bx = 30 + i * 25, by = H - 118 - Math.sin(T * 2 + i) * 4;
-      FX.glow(ctx, bx, by, 12, flagCols[i], 0.4);
-      ctx.fillStyle = flagCols[i];
-      ctx.beginPath(); ctx.ellipse(bx, by, 7, 9, 0, 0, 7); ctx.fill();
-      ctx.strokeStyle = 'rgba(0,0,0,0.3)'; ctx.lineWidth = 1; ctx.stroke();
-    }
+    // entrance arch
+    g.fillStyle = '#8d6e63'; FX.box(g, 28, H - 92, 14, 72, 4); g.fill(); FX.box(g, 72, H - 92, 14, 72, 4); g.fill();
+    g.fillStyle = '#ec407a'; FX.box(g, 22, H - 100, 70, 16, 6); g.fill();
+    FX.text(g, 'WELCOME', 57, H - 88.5, { size: 9, weight: 900, font: FONT, color: '#fff' });
+    for (const [x, c] of [[34, '#ffd54f'], [80, '#42a5f5']]) { g.strokeStyle = '#5d4037'; g.lineWidth = 1; g.beginPath(); g.moveTo(x, H - 100); g.lineTo(x, H - 116); g.stroke(); FX.disc(g, x, H - 122, 7, 9); g.fillStyle = c; g.fill(); }
   }
 
   // ---------- rides ----------
-  function ride(ctx, r, st) {
-    ctx.save();
-    // shadow
-    ctx.fillStyle = 'rgba(0,0,0,0.15)';
-    ctx.beginPath(); ctx.ellipse(r.x, r.y + r.r * 0.72, r.r * 1.05, r.r * 0.32, 0, 0, 7); ctx.fill();
-
-    if (r.id === 'ferris') {
-      // wheel: rim + spokes + gondolas
-      const rot = st.time * (r.boostT > 0 ? 0.9 : 0.35);
-      ctx.strokeStyle = '#eceff1'; ctx.lineWidth = 5;
-      ctx.beginPath(); ctx.arc(r.x, r.y - 40, r.r, 0, 7); ctx.stroke();
-      ctx.strokeStyle = '#b0bec5'; ctx.lineWidth = 2.5;
-      for (let i = 0; i < 8; i++) {
-        const a = rot + i * Math.PI / 4;
-        ctx.beginPath(); ctx.moveTo(r.x, r.y - 40); ctx.lineTo(r.x + Math.cos(a) * r.r, r.y - 40 + Math.sin(a) * r.r); ctx.stroke();
-      }
-      // support legs
-      ctx.strokeStyle = '#78909c'; ctx.lineWidth = 6;
-      ctx.beginPath(); ctx.moveTo(r.x - 12, r.y - 40 + r.r); ctx.lineTo(r.x - 34, r.y + r.r * 0.8); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(r.x + 12, r.y - 40 + r.r); ctx.lineTo(r.x + 34, r.y + r.r * 0.8); ctx.stroke();
-      // gondolas
-      for (let i = 0; i < 8; i++) {
-        const a = rot + i * Math.PI / 4;
-        const gx = r.x + Math.cos(a) * r.r, gy = r.y - 40 + Math.sin(a) * r.r;
-        ctx.strokeStyle = '#546e7a'; ctx.lineWidth = 1.5;
-        ctx.beginPath(); ctx.moveTo(gx, gy); ctx.lineTo(gx, gy + 10); ctx.stroke();
-        ctx.fillStyle = r.color;
-        ctx.beginPath(); ctx.roundRect ? ctx.roundRect(gx - 7, gy + 10, 14, 10, 3) : ctx.rect(gx - 7, gy + 10, 14, 10); ctx.fill();
-        ctx.strokeStyle = '#37474f'; ctx.lineWidth = 1; ctx.stroke();
-      }
-      ctx.fillStyle = '#ffd54f'; ctx.beginPath(); ctx.arc(r.x, r.y - 40, 8, 0, 7); ctx.fill();
-      ctx.strokeStyle = '#8d6e63'; ctx.lineWidth = 3;
-      ctx.beginPath(); ctx.moveTo(r.x, r.y - 32); ctx.lineTo(r.x, r.y + r.r * 0.75); ctx.stroke();
-    } else if (r.id === 'carousel') {
-      // canopy + pole + horses
-      ctx.fillStyle = '#8d6e63'; ctx.fillRect(r.x - 4, r.y - 10, 8, r.r * 0.9);
-      ctx.fillStyle = r.color;
-      ctx.beginPath(); ctx.arc(r.x, r.y - 16, r.r * 0.85, Math.PI, 0); ctx.fill();
-      ctx.fillStyle = shade(r.color, -0.25);
-      for (let i = 0; i < 5; i++) {
-        const a = Math.PI + i * Math.PI / 4;
-        ctx.beginPath(); ctx.moveTo(r.x, r.y - 16);
-        ctx.lineTo(r.x + Math.cos(a) * r.r * 0.85, r.y - 16 + Math.sin(a) * r.r * 0.85); ctx.stroke();
-      }
-      ctx.fillStyle = '#fff';
-      for (let i = 0; i < 5; i++) {
-        const a = Math.PI + i * Math.PI / 4 + 0.3;
-        ctx.beginPath(); ctx.arc(r.x + Math.cos(a) * r.r * 0.6, r.y - 16 + Math.sin(a) * r.r * 0.6, 3.5, 0, 7); ctx.fill();
-      }
-      // horses
-      for (let i = 0; i < r.cap; i++) {
-        const a = st.time * (r.boostT > 0 ? 1.6 : 0.7) + i * (Math.PI * 2 / r.cap);
-        const hx = r.x + Math.cos(a) * r.r * 0.55, hy = r.y - 2 + Math.sin(a) * r.r * 0.3;
-        ctx.fillStyle = ['#fff', '#ffd54f', '#90caf9'][i % 3];
-        ctx.beginPath(); ctx.ellipse(hx, hy, 8, 5, 0, 0, 7); ctx.fill();
-        ctx.beginPath(); ctx.arc(hx + 7, hy - 3, 3.5, 0, 7); ctx.fill();
-        ctx.strokeStyle = '#8d6e63'; ctx.lineWidth = 1;
-        ctx.beginPath(); ctx.moveTo(hx, hy + 4); ctx.lineTo(hx, r.y - 4); ctx.stroke();
-      }
-      ctx.fillStyle = '#5d4037'; ctx.beginPath(); ctx.arc(r.x, r.y - 16, 5, 0, 7); ctx.fill();
-    } else if (r.id === 'coaster') {
-      // looping track + cart
-      ctx.strokeStyle = '#78909c'; ctx.lineWidth = 7;
-      ctx.beginPath(); ctx.ellipse(r.x, r.y - 14, r.r * 0.95, r.r * 0.6, 0, 0, 7); ctx.stroke();
-      ctx.strokeStyle = '#546e7a'; ctx.lineWidth = 2.5;
-      ctx.beginPath(); ctx.ellipse(r.x, r.y - 14, r.r * 0.95, r.r * 0.6, 0, 0, 7); ctx.stroke();
-      // supports
-      ctx.strokeStyle = '#546e7a'; ctx.lineWidth = 4;
-      for (let i = 0; i < 6; i++) {
-        const a = i * Math.PI / 3;
-        ctx.beginPath(); ctx.moveTo(r.x + Math.cos(a) * r.r * 0.95, r.y - 14 + Math.sin(a) * r.r * 0.6);
-        ctx.lineTo(r.x + Math.cos(a) * r.r * 0.7, r.y + r.r * 0.5); ctx.stroke();
-      }
-      // cart
-      const ca = st.time * (r.boostT > 0 ? 2.4 : 1.1);
-      const cx = r.x + Math.cos(ca) * r.r * 0.95, cy = r.y - 14 + Math.sin(ca) * r.r * 0.6;
-      ctx.fillStyle = r.color;
-      ctx.beginPath(); ctx.roundRect ? ctx.roundRect(cx - 10, cy - 8, 20, 10, 4) : ctx.rect(cx - 10, cy - 8, 20, 10); ctx.fill();
-      ctx.strokeStyle = '#263238'; ctx.lineWidth = 1.5; ctx.stroke();
-      ctx.fillStyle = '#ffd54f'; ctx.beginPath(); ctx.arc(cx - 6, cy - 10, 3, 0, 7); ctx.arc(cx + 6, cy - 10, 3, 0, 7); ctx.fill();
-    } else { // teacups
-      ctx.fillStyle = '#8d6e63'; ctx.fillRect(r.x - 4, r.y - 8, 8, r.r * 0.7);
-      const spin = st.time * (r.boostT > 0 ? 3.5 : 1.4);
-      for (let i = 0; i < r.cap; i++) {
-        const a = spin + i * Math.PI * 2 / r.cap;
-        const tx = r.x + Math.cos(a) * r.r * 0.6, ty = r.y + Math.sin(a) * r.r * 0.35;
-        ctx.fillStyle = ['#ec407a', '#42a5f5', '#66bb6a', '#ffd54f'][i % 4];
-        ctx.beginPath(); ctx.ellipse(tx, ty, 11, 7, 0, 0, 7); ctx.fill();
-        ctx.strokeStyle = 'rgba(255,255,255,0.5)'; ctx.lineWidth = 1.5;
-        ctx.beginPath(); ctx.ellipse(tx, ty - 2, 7, 3.5, 0, Math.PI, 0); ctx.stroke();
-      }
-      ctx.fillStyle = r.color; ctx.beginPath(); ctx.arc(r.x, r.y - 6, 6, 0, 7); ctx.fill();
+  function carousel(r, t, fast) {
+    const { x, y } = r, R = r.r;
+    FX.shadow(ctx, x, y + R * 0.55, R + 4, R * 0.35, 0.28);
+    FX.disc(ctx, x, y + 8, R, R * 0.45); FX.ink(ctx, '#ffe0b2', 2, '#8d6e63');
+    const spin = t * (fast ? 3 : 1);
+    for (let i = 0; i < 6; i++) {                                          // horses bobbing round
+      const a = spin + i / 6 * TAU, hx = x + Math.cos(a) * R * 0.72, hy = y + 6 + Math.sin(a) * R * 0.3 - Math.abs(Math.sin(t * 4 + i)) * 4;
+      ctx.strokeStyle = '#bdbdbd'; ctx.lineWidth = 1.2; ctx.beginPath(); ctx.moveTo(hx, hy - 22); ctx.lineTo(hx, hy + 4); ctx.stroke();
+      FX.disc(ctx, hx, hy, 6, 4); FX.ink(ctx, ['#fff', '#ffcc80', '#b3e5fc'][i % 3], 1, INK);
     }
-    ctx.restore();
+    ctx.fillStyle = '#fff3e0'; ctx.fillRect(x - 2, y - R * 0.6, 4, R * 0.6 + 8);
+    for (let i = 0; i < 12; i++) {                                          // striped canopy
+      const a0 = spin * 0.3 + i / 12 * TAU, a1 = a0 + TAU / 12;
+      ctx.beginPath(); ctx.moveTo(x, y - R * 0.95);
+      ctx.lineTo(x + Math.cos(a0) * R, y - R * 0.45 + Math.sin(a0) * R * 0.3); ctx.lineTo(x + Math.cos(a1) * R, y - R * 0.45 + Math.sin(a1) * R * 0.3); ctx.closePath();
+      ctx.fillStyle = i % 2 ? r.color : '#fff'; ctx.fill();
+    }
+    FX.disc(ctx, x, y - R * 0.98, 4); ctx.fillStyle = '#ffd54f'; ctx.fill();
+  }
+  function ferris(r, t, fast) {
+    const { x, y } = r, R = r.r;
+    FX.shadow(ctx, x, y + R + 6, R * 0.8, 8, 0.28);
+    ctx.strokeStyle = '#6a1b9a'; ctx.lineWidth = 5;
+    ctx.beginPath(); ctx.moveTo(x - R * 0.6, y + R + 6); ctx.lineTo(x, y); ctx.lineTo(x + R * 0.6, y + R + 6); ctx.stroke();
+    const spin = t * (fast ? 1.6 : 0.5);
+    ctx.strokeStyle = r.color; ctx.lineWidth = 3; FX.disc(ctx, x, y, R); ctx.stroke(); FX.disc(ctx, x, y, R * 0.55); ctx.stroke();
+    ctx.lineWidth = 1.5;
+    for (let i = 0; i < 8; i++) { const a = spin + i / 8 * TAU; ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + Math.cos(a) * R, y + Math.sin(a) * R); ctx.stroke(); }
+    for (let i = 0; i < 8; i++) {
+      const a = spin + i / 8 * TAU, gx = x + Math.cos(a) * R, gy = y + Math.sin(a) * R;
+      ctx.strokeStyle = '#555'; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(gx, gy); ctx.lineTo(gx, gy + 5); ctx.stroke();
+      FX.box(ctx, gx - 6, gy + 4, 12, 9, 3); FX.ink(ctx, ['#ffd54f', '#4fc3f7', '#ef5350', '#81c784'][i % 4], 1, INK);
+    }
+    FX.disc(ctx, x, y, 6); FX.ink(ctx, '#fff', 2, '#6a1b9a');
+  }
+  function coaster(r, t, fast) {
+    const { x, y } = r, R = r.r;
+    const pt = a => [x + Math.cos(a) * R * 1.1, y + Math.sin(a) * R * 0.55 - Math.sin(a * 2) * 10];
+    FX.shadow(ctx, x, y + R * 0.5, R * 1.15, R * 0.35, 0.22);
+    for (let i = 0; i < 14; i++) { const [px, py] = pt(i / 14 * TAU); ctx.fillStyle = '#90a4ae'; ctx.fillRect(px - 1.5, py, 3, 16); }       // supports
+    ctx.strokeStyle = '#1565c0'; ctx.lineWidth = 7; ctx.beginPath();
+    for (let i = 0; i <= 64; i++) { const [px, py] = pt(i / 64 * TAU); i ? ctx.lineTo(px, py) : ctx.moveTo(px, py); } ctx.stroke();
+    ctx.strokeStyle = r.color; ctx.lineWidth = 3; ctx.stroke();
+    ctx.strokeStyle = 'rgba(255,255,255,.6)'; ctx.lineWidth = 1; ctx.setLineDash([2, 4]); ctx.stroke(); ctx.setLineDash([]);
+    const head = t * (fast ? 2.6 : 1.1);
+    for (let k = 0; k < 4; k++) {                                          // train of cars
+      const [cx, cy] = pt(head - k * 0.2);
+      FX.box(ctx, cx - 7, cy - 6, 14, 10, 3); FX.ink(ctx, k ? '#ffeb3b' : '#ef5350', 1.2, INK);
+    }
+    FX.disc(ctx, x, y, 14, 8); FX.ink(ctx, '#e3f2fd', 1.5, '#1565c0');      // station
+  }
+  function teacups(r, t, fast) {
+    const { x, y } = r, R = r.r;
+    FX.shadow(ctx, x, y + R * 0.5, R + 4, R * 0.35, 0.25);
+    FX.disc(ctx, x, y + 4, R, R * 0.55); FX.ink(ctx, '#c8e6c9', 2, '#2e7d32');
+    const spin = t * (fast ? 3.5 : 1.2);
+    for (let i = 0; i < 3; i++) {
+      const a = spin + i / 3 * TAU, cx = x + Math.cos(a) * R * 0.55, cy = y + 2 + Math.sin(a) * R * 0.3;
+      FX.disc(ctx, cx, cy, 10, 7); FX.ink(ctx, ['#f48fb1', '#fff59d', '#81d4fa'][i], 1.5, INK);
+      FX.disc(ctx, cx, cy - 2, 7, 3.5); ctx.fillStyle = 'rgba(0,0,0,.25)'; ctx.fill();
+      ctx.strokeStyle = INK; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(cx + 10, cy, 3, -1.4, 1.4); ctx.stroke();
+    }
+    FX.disc(ctx, x, y + 2, 5); FX.ink(ctx, '#fff', 1, '#2e7d32');
+  }
+  const RIDES = { carousel, ferris, coaster, teacups };
 
-    // riders count + name + boost
-    ctx.fillStyle = '#fff'; ctx.font = 'bold 11px monospace'; ctx.textAlign = 'center';
-    ctx.strokeStyle = 'rgba(0,0,0,0.6)'; ctx.lineWidth = 3;
-    const label = `${r.riders.length}/${r.cap}`;
-    const ly = r.id === 'ferris' ? r.y + r.r * 0.85 : r.y + r.r * 0.75;
-    ctx.strokeText(label, r.x, ly); ctx.fillText(label, r.x, ly);
-    ctx.font = '9px monospace';
-    ctx.strokeText(r.name, r.x, ly + 12); ctx.fillText(r.name, r.x, ly + 12);
+  function rideLabels(r, t) {
+    const full = r.riders.length >= r.cap;
+    const txt = `${r.riders.length}/${r.cap}`;
+    FX.box(ctx, r.x - 18, r.y - r.r - 22, 36, 15, 7); FX.ink(ctx, full ? '#ef5350' : 'rgba(255,255,255,.92)', 1.2, INK);
+    FX.text(ctx, txt, r.x, r.y - r.r - 11, { size: 10, weight: 900, font: FONT, color: full ? '#fff' : INK });
+    ctx.font = `900 10px ${FONT}`; const nw = ctx.measureText(r.name).width + 14;
+    FX.box(ctx, r.x - nw / 2, r.y + r.r + 6, nw, 15, 7); FX.ink(ctx, 'rgba(43,29,20,.78)');
+    FX.text(ctx, r.name, r.x, r.y + r.r + 17, { size: 10, weight: 900, font: FONT, color: '#fff8e1' });
     if (r.boostT > 0) {
-      FX.glow(ctx, r.x + r.r + 6, r.y - r.r, 14, '#ffd54f', 0.7);
-      ctx.fillStyle = '#ffd54f'; ctx.font = 'bold 14px monospace';
-      ctx.fillText('⚡', r.x + r.r + 6, r.y - r.r + 5);
-    }
-    // boost cooldown bar
-    if (r.boostCd > 0) {
-      ctx.fillStyle = 'rgba(0,0,0,0.5)'; ctx.fillRect(r.x - 22, ly + 16, 44, 4);
-      ctx.fillStyle = '#ffd54f'; ctx.fillRect(r.x - 22, ly + 16, 44 * (1 - r.boostCd / 8), 4);
+      FX.glow(ctx, r.x, r.y, r.r + 16, '#ffd54f', 0.35 + (FX.view.calm ? 0 : Math.sin(t * 10) * 0.1));
+      FX.text(ctx, '⚡', r.x + r.r + 6, r.y - r.r + 4, { size: 16, weight: 900, font: FONT, color: '#ffd54f', line: INK, width: 3 });
     }
   }
 
-  // ---------- guests ----------
-  function guest(ctx, g, st) {
-    const bob = g.state === 'riding' ? Math.sin(st.time * 10 + g.spin) * 3 : Math.sin(st.time * 6 + g.spin) * 1.5;
-    const gx = g.state === 'riding' ? g.ride.x + Math.cos(g.spin) * 18 : g.x;
-    const gy = g.state === 'riding' ? g.ride.y + Math.sin(g.spin) * 14 - 6 : g.y + bob;
-    // shadow
-    ctx.fillStyle = 'rgba(0,0,0,0.2)';
-    ctx.beginPath(); ctx.ellipse(gx, gy + 7, 6, 2.5, 0, 0, 7); ctx.fill();
-    // body
-    ctx.fillStyle = g.color; ctx.beginPath(); ctx.arc(gx, gy, 7, 0, 7); ctx.fill();
-    ctx.strokeStyle = 'rgba(0,0,0,0.4)'; ctx.lineWidth = 1; ctx.stroke();
-    // head
-    ctx.fillStyle = '#f0c8a0'; ctx.beginPath(); ctx.arc(gx, gy - 6, 4.5, 0, 7); ctx.fill();
-    // hair
-    ctx.fillStyle = ['#4a2c14', '#222', '#8a5a2a', '#c05a8a'][(g.spin | 0) % 4];
-    ctx.beginPath(); ctx.arc(gx, gy - 8, 4, Math.PI, 0); ctx.fill();
-    // eyes
-    ctx.fillStyle = '#263238';
-    ctx.beginPath(); ctx.arc(gx - 1.5, gy - 6, 0.9, 0, 7); ctx.fill();
-    ctx.beginPath(); ctx.arc(gx + 1.5, gy - 6, 0.9, 0, 7); ctx.fill();
-    // balloon on string if happy
-    if (g.balloon) {
-      const sway = Math.sin(T * 3 + g.spin) * 3;
-      const bx = gx + sway, by = gy - 26 - Math.sin(T * 2 + g.spin) * 3;
-      ctx.strokeStyle = 'rgba(255,255,255,0.7)'; ctx.lineWidth = 1;
-      ctx.beginPath(); ctx.moveTo(gx, gy - 8); ctx.quadraticCurveTo(gx + sway * 0.5, gy - 17, bx, by + 8); ctx.stroke();
-      FX.glow(ctx, bx, by, 10, '#ff8a80', 0.5);
-      ctx.fillStyle = '#ff8a80';
-      ctx.beginPath(); ctx.ellipse(bx, by, 6, 7.5, 0, 0, 7); ctx.fill();
-      ctx.fillStyle = 'rgba(255,255,255,0.4)';
-      ctx.beginPath(); ctx.ellipse(bx - 2, by - 2.5, 2, 3, -0.4, 0, 7); ctx.fill();
+  function guest(g, t, st) {
+    const riding = g.state === 'riding';
+    if (riding) return;                                                    // riders sit inside their ride
+    const bob = Math.sin(t * 6 + g.spin) * 1.5, x = g.x, y = g.y + bob;
+    FX.shadow(ctx, g.x, g.y + 9, 6, 2.2, 0.25);
+    ctx.fillStyle = '#455a64'; ctx.fillRect(x - 3, y + 2, 2.5, 6); ctx.fillRect(x + 0.5, y + 2, 2.5, 6);
+    FX.box(ctx, x - 5, y - 6, 10, 10, 3); FX.ink(ctx, g.color, 1, INK);
+    FX.disc(ctx, x, y - 10, 4.5); FX.ink(ctx, '#f1c9a5', 1, INK);
+    ctx.fillStyle = INK; FX.disc(ctx, x, y - 13, 4.5, 2.2); ctx.fill();
+    if (g.state === 'leave' && g.angry) { FX.text(ctx, '💢', x + 7, y - 16, { size: 10, font: FONT }); return; }
+    if (g.state !== 'leave' && g.patience < 12) {
+      const col = g.patience < 6 ? '#ef5350' : '#ffd54f';
+      FX.disc(ctx, x, y - 24, 6); FX.ink(ctx, col, 1.2, INK);
+      FX.text(ctx, '!', x, y - 20.5, { size: 10, weight: 900, font: FONT, color: INK });
     }
-    // patience indicator
-    if (g.state !== 'leave' && g.patience < 14) {
-      ctx.fillStyle = g.patience < 7 ? '#ef5350' : '#ffd54f';
-      ctx.font = 'bold 11px monospace'; ctx.textAlign = 'center';
-      ctx.fillText('!', gx, gy - 14);
-    }
-    if (g.angry) {
-      ctx.fillStyle = '#ef5350'; ctx.font = 'bold 10px monospace';
-      ctx.fillText('💢', gx, gy - 14);
+  }
+
+  // ---------- frame ----------
+  function hud(s) {
+    const st = s.s;
+    FX.box(ctx, 8, 6, W - 16, 32, 10); FX.ink(ctx, FX.fade(ctx, 0, 6, 0, 38, ['#a1714f', '#7b5236']), 2, INK);
+    FX.text(ctx, 'Balloon Park', 20, 27, { size: 15, weight: 900, font: FONT, align: 'left', color: '#ffe082' });
+    const tx = 130;                                                         // closing clock
+    FX.disc(ctx, tx, 22, 10); FX.ink(ctx, '#fff8e1', 1.5, INK);
+    const frac = Math.max(0, st.dayT / D.DAY_LEN);
+    ctx.beginPath(); ctx.moveTo(tx, 22); ctx.arc(tx, 22, 8, -Math.PI / 2, -Math.PI / 2 + frac * TAU); ctx.closePath(); ctx.fillStyle = frac < 0.2 ? '#ef5350' : '#ffb300'; ctx.fill();
+    FX.text(ctx, `${Math.ceil(st.dayT)}s`, tx + 15, 27, { size: 12, weight: 900, font: FONT, align: 'left', color: '#fff8e1' });
+    FX.text(ctx, `$${st.revenue}`, 210, 27, { size: 14, weight: 900, font: FONT, align: 'left', color: '#c5e1a5' });
+    FX.bar(ctx, 260, 15, 130, 14, st.revenue / D.REVENUE_TARGET, ['#c5e1a5', '#43a047']);
+    FX.text(ctx, `/ $${D.REVENUE_TARGET}`, 396, 27, { size: 11, weight: 700, font: FONT, align: 'left', color: '#ffe0b2' });
+    FX.text(ctx, `😊 ${st.happy}   😠 ${st.angry}   👥 ${st.guests.length}`, 530, 27, { size: 12, weight: 900, font: FONT, color: '#fff8e1' });
+    for (let i = 0; i < 3; i++) {                                           // balloons left
+      const bx = W - 22 - i * 13, on = i < st.balloons;
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = 0.8; ctx.beginPath(); ctx.moveTo(bx, 24); ctx.lineTo(bx, 32); ctx.stroke();
+      FX.disc(ctx, bx, 18, 5, 6.5); FX.ink(ctx, on ? '#f06292' : 'rgba(255,255,255,.15)', 1, INK);
     }
   }
 
   function draw(s, dt) {
-    scenery(dt);
+    const v = begin();
+    ctx.drawImage(layer('park', W, H, paintPark), 0, 0, W, H);
     const st = s.s; if (!st) return;
-    ctx.save();
-    const shx = st.shake ? (Math.random() - 0.5) * st.shake : 0;
-    ctx.translate(shx, 0);
-    // entrance path arrow
-    ctx.fillStyle = 'rgba(255,255,255,0.5)';
-    for (let i = 0; i < 3; i++) {
-      const ax = 95 + i * 14, ay = H - 60 + i * 8;
-      ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(ax - 6, ay + 8); ctx.lineTo(ax + 6, ay + 8); ctx.closePath(); ctx.fill();
+    const t = st.time, shx = st.shake ? (Math.random() - 0.5) * st.shake : 0;
+    ctx.save(); ctx.translate(shx, 0);
+    // bunting
+    ctx.strokeStyle = '#5d4037'; ctx.lineWidth = 1.2; ctx.beginPath(); ctx.moveTo(30, 44); ctx.quadraticCurveTo(W / 2, 84, W - 30, 44); ctx.stroke();
+    for (let i = 0; i < 16; i++) {
+      const k = i / 15, x = 30 + k * (W - 60), y = 44 + Math.sin(k * Math.PI) * 20 * 0.98 + 1;
+      FX.poly(ctx, [x - 6, y, x + 6, y, x, y + 11 + (v.calm ? 0 : Math.sin(t * 3 + i) * 1.5)]); ctx.fillStyle = ['#ec407a', '#42a5f5', '#ffd54f', '#66bb6a'][i % 4]; ctx.fill();
     }
-    for (const r of st.rides) ride(ctx, r, st);
-    for (const g of st.guests) guest(ctx, g, st);
-    for (const pt of st.parts) {
-      ctx.globalAlpha = Math.max(0, pt.t * 2); ctx.fillStyle = pt.color;
-      ctx.beginPath(); ctx.arc(pt.x, pt.y, pt.r || 2, 0, 7); ctx.fill();
+    const items = [];
+    for (const r of st.rides) items.push({ y: r.y + r.r * 0.5, f: () => (RIDES[r.id] || carousel)(r, t, r.boostT > 0) });
+    for (const g of st.guests) items.push({ y: g.y + 8, f: () => guest(g, t, st) });
+    items.sort((a, b) => a.y - b.y).forEach(it => it.f());
+    for (const r of st.rides) rideLabels(r, t);
+    for (const p of st.parts) {                                             // confetti from the sim
+      ctx.globalAlpha = Math.max(0, Math.min(1, p.t * 2)); ctx.fillStyle = p.color;
+      ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.x * 0.1 + p.t * 8); ctx.fillRect(-2.5, -1.2, 5, 2.4); ctx.restore();
     }
     ctx.globalAlpha = 1; ctx.restore();
     hud(s);
     if (s.msg && s.msgT > 0) {
-      FX.panel(ctx, W / 2 - 200, H - 44, 400, 28, { radius: 8, fill: 'rgba(20,30,15,0.9)', border: '#ffd54f' });
-      ctx.fillStyle = '#ffd54f'; ctx.font = 'bold 12px monospace'; ctx.textAlign = 'center';
-      ctx.fillText(s.msg, W / 2, H - 25);
+      ctx.globalAlpha = Math.min(1, s.msgT * 2);
+      ctx.font = `900 13px ${FONT}`; const tw = ctx.measureText(s.msg).width + 30;
+      FX.box(ctx, W / 2 - tw / 2, H - 38, tw, 26, 13); FX.ink(ctx, 'rgba(255,248,225,.95)', 2, '#ec407a');
+      FX.text(ctx, s.msg, W / 2, H - 20.5, { size: 13, weight: 900, font: FONT, color: '#ad1457' });
+      ctx.globalAlpha = 1;
     }
-    FX.vignette(ctx, W, H, 0.3);
   }
 
-  function hud(s) {
-    const st = s.s;
-    FX.panel(ctx, 8, 6, W - 16, 34, { radius: 10, fill: 'rgba(24,40,18,0.9)', border: 'rgba(255,213,79,0.3)' });
-    ctx.fillStyle = '#ffd54f'; ctx.font = 'bold 13px monospace'; ctx.textAlign = 'left';
-    ctx.fillText(`BALLOON PARK MANAGER  ·  DAY ${Math.ceil(st.dayT)}s`, 16, 20);
-    ctx.fillStyle = '#81c784';
-    ctx.fillText(`$${st.revenue}/$${D.REVENUE_TARGET}`, 16, 33);
-    ctx.textAlign = 'center'; ctx.fillStyle = '#dcedc8'; ctx.font = '11px monospace';
-    ctx.fillText(`${st.guests.length} guests · ${st.happy} happy · ${st.angry} angry`, W / 2, 20);
-    // revenue progress
-    const bw = 160, bx = W / 2 - bw / 2;
-    FX.bar(ctx, bx, 26, bw, 6, st.revenue / D.REVENUE_TARGET, { fg: '#81c784', fg2: '#aed581', bg: 'rgba(0,0,0,0.4)' });
-    ctx.textAlign = 'right'; ctx.fillStyle = '#ff8a80'; ctx.font = '12px monospace';
-    ctx.fillText(`🎈 ${st.balloons}`, W - 14, 22);
-    ctx.fillStyle = '#a5d6a7'; ctx.font = '10px monospace';
-    ctx.fillText('click ride=boost · click guest=🎈', W - 14, 33);
+  /** Win or lose card over the last frame. */
+  function overlay(title, sub, color) {
+    ctx.fillStyle = 'rgba(30,20,10,.35)'; ctx.fillRect(0, 0, W, H);
+    FX.box(ctx, 130, 130, 380, 150, 18); FX.ink(ctx, 'rgba(255,248,225,.97)', 3, color);
+    FX.text(ctx, title, W / 2, 182, { size: 32, weight: 900, font: FONT, color, line: '#fff', width: 5 });
+    FX.text(ctx, sub, W / 2, 216, { size: 14, weight: 700, font: FONT, color: '#5d4037', fit: 350 });
+    ctx.globalAlpha = FX.view.calm ? 1 : 0.65 + Math.sin(FX.view.t * 3) * 0.35;
+    FX.text(ctx, 'Press Enter to open again', W / 2, 252, { size: 14, weight: 900, font: FONT, color: '#ad1457' });
+    ctx.globalAlpha = 1;
   }
 
-  return { init, draw };
+  function title() {
+    const v = begin(), t = v.t;
+    ctx.drawImage(layer('park', W, H, paintPark), 0, 0, W, H);
+    const demo = D.RIDES.map(r => ({ ...r, riders: [], boostT: 0 }));
+    demo.forEach(r => (RIDES[r.id] || carousel)(r, t, false));
+    for (let i = 0; i < 9; i++) {                                           // balloons drifting up
+      const x = 40 + rnd(i) * (W - 80), y = v.calm ? 120 + rnd(i * 3) * 200 : H + 30 - ((t * (18 + rnd(i * 5) * 20) + rnd(i * 7) * H) % (H + 60));
+      ctx.strokeStyle = 'rgba(255,255,255,.7)'; ctx.lineWidth = 0.8; ctx.beginPath(); ctx.moveTo(x, y + 12); ctx.quadraticCurveTo(x + 4, y + 22, x, y + 32); ctx.stroke();
+      FX.disc(ctx, x, y, 9, 12); FX.ink(ctx, ['#f06292', '#ffd54f', '#4fc3f7', '#81c784', '#ba68c8'][i % 5], 1, INK);
+      FX.disc(ctx, x - 3, y - 4, 2.5, 3.5); ctx.fillStyle = 'rgba(255,255,255,.55)'; ctx.fill();
+    }
+    ctx.fillStyle = 'rgba(255,248,225,.25)'; ctx.fillRect(0, 0, W, H);
+    FX.box(ctx, 110, 70, 420, 250, 22); FX.ink(ctx, 'rgba(255,248,225,.96)', 3, '#ec407a');
+    FX.text(ctx, 'Balloon Park', W / 2, 118, { size: 44, weight: 900, font: FONT, color: '#ec407a', line: '#fff', width: 6 });
+    FX.text(ctx, 'MANAGER', W / 2, 150, { size: 22, weight: 900, font: FONT, color: '#6d4c41' });
+    FX.text(ctx, 'Keep them smiling until closing time', W / 2, 176, { size: 13, weight: 700, font: FONT, color: '#ad1457' });
+    ['Run the park for one day — guests ride, you earn', 'Click a ride to BOOST it (faster cycle)', 'Click a guest to give a balloon (+patience, +$1, 3 total)', `Reach $${D.REVENUE_TARGET} before closing`]
+      .forEach((l, i) => FX.text(ctx, l, W / 2, 204 + i * 20, { size: 12.5, weight: 700, font: FONT, color: '#5d4037', fit: 390 }));
+    ctx.globalAlpha = v.calm ? 1 : 0.65 + Math.sin(t * 3) * 0.35;
+    FX.text(ctx, 'Press Enter to open the gates', W / 2, 300, { size: 18, weight: 900, font: FONT, color: '#2e7d32' });
+    ctx.globalAlpha = 1;
+  }
+
+  return { init, draw, title, overlay };
 })();
 if (typeof module !== 'undefined') module.exports = RENDER;
